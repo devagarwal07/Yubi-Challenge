@@ -1,0 +1,22 @@
+name: Yubi Bond Engine CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.94.0
+        with:
+          components: clippy
+      - name: Run locked clippy lints
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Run full unit, edge-case, proptest & differential suites
+        run: cargo test --locked
+      - name: Run release end-to-end evaluation & benchmark
+        run: cargo run --release --locked -- evaluate --num-bonds 10000
