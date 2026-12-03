@@ -154,8 +154,12 @@ pub fn generate_schedule(
         let fwd_idx = forward_curve.and_then(|curve| {
             let t1 = year_fraction_f64(bond.day_count, settlement_date.min(acc_start), acc_start, ctx).ok()?;
             let t2 = year_fraction_f64(bond.day_count, settlement_date.min(acc_end), acc_end, ctx).ok()?;
-            if t2 > t1 {
-                curve.forward_rate(t1, t2).ok().and_then(Decimal::from_f64_retain)
+            if t2 > t1 && acc_start >= settlement_date {
+                // Simply-compounded forward rate over [t1, t2] preserves exact FRN telescoping par identity
+                let df1 = curve.discount_factor(t1);
+                let df2 = curve.discount_factor(t2);
+                let simple_fwd = (df1 / df2 - 1.0) / (t2 - t1);
+                Decimal::from_f64_retain(simple_fwd)
             } else {
                 None
             }

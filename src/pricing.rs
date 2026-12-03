@@ -68,6 +68,127 @@ fn neumaier_add(sum: &mut f64, comp: &mut f64, val: f64) {
     *sum = t;
 }
 
+/// Prices a bond using separate OIS discount curve and forward index projection curve (dual-curve framework).
+pub fn price_from_dual_curves(
+    bond: &BondSpec,
+    settlement_date: NaiveDate,
+    discount_curve: &YieldCurve,
+    forward_curve: &YieldCurve,
+    z_spread: f64,
+    compounding: Compounding,
+) -> Result<PricingOutput> {
+    let schedule = generate_schedule(bond, settlement_date, Some(forward_curve))?;
+    let nodes = to_discount_nodes(bond, &schedule, settlement_date, None, None)?;
+    if nodes.is_empty() {
+        return Err(PricingError::InvalidDates(
+            "no future cashflows remaining after settlement_date".into(),
+        ));
+    }
+    let mut pv_sum = 0.0;
+    let mut pv_comp = 0.0;
+    for n in &nodes {
+        let df = discount_curve.discount_factor(n.time_years) * (-z_spread * n.time_years).exp();
+        neumaier_add(&mut pv_sum, &mut pv_comp, n.amount * df);
+    }
+    let dirty_price = pv_sum + pv_comp;
+    let freq = bond.frequency.periods_per_year();
+    let (ytm, iters) = solve_yield(&nodes, dirty_price, compounding, freq)?;
+    let (_, d1, d2, weighted_t) = evaluate_price_and_derivatives(&nodes, ytm, compounding, freq);
+
+    assemble_output(
+        bond,
+        &schedule,
+        &nodes,
+        settlement_date,
+        dirty_price,
+        ytm,
+        d1,
+        d2,
+        weighted_t,
+        compounding,
+        Some(discount_curve),
+        iters,
+    )
+}
+
+/// Computes the Par-Par Asset Swap Spread (ASW) in basis points over an OIS discount curve
+/// for a bond observed at `market_clean_price`.
+pub fn compute_par_asset_swap_spread_bps(
+    bond: &BondSpec,
+    settlement_date: NaiveDate,
+    market_clean_price: f64,
+    ois_curve: &YieldCurve,
+) -> Result<f64> {
+    let sched = generate_schedule(bond, settlement_date, Some(ois_curve))?;
+    let nodes = to_discount_nodes(bond, &sched, settlement_date, None, None)?;
+    if nodes.is_empty() {
+        return Err(PricingError::InvalidDates(
+            "no future cashflows remaining for ASW calculation".into(),
+        ));
+    }
+    let acc_f64 = sched.accrued_interest.to_f64().unwrap_or(0.0);
+    let market_dirty = market_clean_price + acc_f64;
+    let face_f64 = bond.face_value.to_f64().unwrap_or(1000.0);
+
+    let mut pv_bond_ois = 0.0;
+    let mut annuity = 0.0;
+    let mut prev_t = 0.0;
+    for n in &nodes {
+        let df = ois_curve.discount_factor(n.time_years);
+        pv_bond_ois += n.amount * df;
+        let dt = (n.time_years - prev_t).max(0.0);
+        annuity += dt * face_f64 * df;
+        prev_t = n.time_years;
+    }
+    if annuity <= 1e-12 {
+        return Err(PricingError::NumericOverflow {
+            context: "zero swap annuity in ASW spread",
+        });
+    }
+    Ok(((pv_bond_ois - market_dirty) / annuity) * 10_000.0)
+}
+
+/// Yield compounding basis for deterministic conversions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum YieldBasis {
+    AnnualEffective,
+    NominalPeriodic(u32),
+    Continuous,
+}
+
+/// Converts a yield rate deterministically between `AnnualEffective`, `NominalPeriodic(m)`, and `Continuous`.
+pub fn convert_yield_basis(rate: f64, from: YieldBasis, to: YieldBasis) -> Result<f64> {
+    if !rate.is_finite() {
+        return Err(PricingError::InvalidMarketData("yield rate must be finite".into()));
+    }
+    let eff_annual = match from {
+        YieldBasis::AnnualEffective => rate,
+        YieldBasis::NominalPeriodic(m) => {
+            if m == 0 {
+                return Err(PricingError::InvalidInstrument("compounding frequency cannot be 0".into()));
+            }
+            let mf = m as f64;
+            (1.0 + rate / mf).powf(mf) - 1.0
+        }
+        YieldBasis::Continuous => rate.exp() - 1.0,
+    };
+    if eff_annual <= -1.0 {
+        return Err(PricingError::InvalidMarketData("effective annual yield <= -100%".into()));
+    }
+    let out = match to {
+        YieldBasis::AnnualEffective => eff_annual,
+        YieldBasis::NominalPeriodic(m) => {
+            if m == 0 {
+                return Err(PricingError::InvalidInstrument("compounding frequency cannot be 0".into()));
+            }
+            let mf = m as f64;
+            mf * ((1.0 + eff_annual).powf(1.0 / mf) - 1.0)
+        }
+        YieldBasis::Continuous => (1.0 + eff_annual).ln(),
+    };
+    Ok(out)
+}
+
 /// Evaluates `P(y)`, `dP/dy`, and `d^2P/dy^2` analytically in a single pass over stack-allocated nodes.
 #[inline]
 pub fn evaluate_price_and_derivatives(
