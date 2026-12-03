@@ -69,9 +69,10 @@ pub const WORKBENCH_HTML: &str = r####"<!DOCTYPE html>
         </select>
       </div>
     </div>
-    <button onclick="runLivePrice()">Price Bond &amp; Plot Price–Yield Curve</button>
+    <button onclick="runLivePrice()">Price Bond, Schedule &amp; Convexity</button>
     <div class="metrics" id="priceMetrics"></div>
     <svg id="pvCurve" viewBox="0 0 420 180"></svg>
+    <table id="schedTable"><thead><tr><th>Pay Date</th><th>Notional</th><th>Coupon</th><th>Principal</th></tr></thead><tbody></tbody></table>
   </div>
 
   <div class="card">
@@ -171,6 +172,15 @@ async function runLivePrice() {
   const bOut = await bRes.json();
   const pts = bOut.outputs.map(o => [o.ytm * 100, o.clean_price]);
   drawPolyline("pvCurve", pts, "YTM %", "Clean Price");
+
+  const sRes = await fetch("/v1/schedule", {
+    method: "POST", headers: {"Content-Type":"application/json"},
+    body: JSON.stringify({ bond, settlement_date: SETTLE })
+  });
+  const sched = await sRes.json();
+  document.querySelector("#schedTable tbody").innerHTML = sched.cashflows.slice(0, 6).map(cf =>
+    `<tr><td>${cf.payment_date}</td><td>${parseFloat(cf.remaining_notional_before).toFixed(0)}</td><td>${parseFloat(cf.coupon_amount).toFixed(2)}</td><td>${parseFloat(cf.principal_amount).toFixed(2)}</td></tr>`
+  ).join("");
 }
 
 async function runAuctionClear() {
@@ -217,13 +227,15 @@ async function loadBenchmarkSample() {
     `<tr><td>${s.scenario_name}</td><td>${s.actual_pnl.toFixed(2)}</td><td>${s.actual_pnl_pct.toFixed(3)}%</td><td>${s.taylor_attribution_residual !== null ? s.taylor_attribution_residual.toFixed(4) : "N/A (Non-Parallel)"}</td></tr>`
   ).join("");
   const oas = data.callable_oas;
+  const cr = data.credit_risk_analysis;
+  const vr = data.factor_var_report;
   const oasHtml = oas ? `<div class="metrics" style="margin-bottom:10px;">
     <div class="metric"><div class="k">Callable OAS</div><div class="v">${oas.oas_bps.toFixed(2)} bps</div></div>
-    <div class="metric"><div class="k">Option-Free Value</div><div class="v">${oas.option_free_dirty_price.toFixed(4)}</div></div>
     <div class="metric"><div class="k">Embedded Option Val</div><div class="v">${oas.embedded_option_value.toFixed(4)}</div></div>
     <div class="metric"><div class="k">Effective Duration</div><div class="v">${oas.effective_duration.toFixed(4)}</div></div>
-    <div class="metric"><div class="k">Effective Convexity</div><div class="v">${oas.effective_convexity.toFixed(2)}</div></div>
-    <div class="metric"><div class="k">Lattice Calib Err</div><div class="v">${oas.max_calibration_error.toExponential(2)}</div></div>
+    <div class="metric"><div class="k">Credit CVA / CS01</div><div class="v">${cr ? cr.credit_loss_adjustment.toFixed(2) + " / " + cr.cs01_position.toFixed(2) : "N/A"}</div></div>
+    <div class="metric"><div class="k">QMC 99% VaR / CVaR</div><div class="v">${vr ? vr.var_99.toFixed(0) + " / " + vr.cvar_99.toFixed(0) : "N/A"}</div></div>
+    <div class="metric"><div class="k">NS Curve Fit RMSE</div><div class="v">${data.curve_calibration_rmse_bps.toExponential(2)} bps</div></div>
   </div>` : "";
   document.getElementById("stressContainer").innerHTML = oasHtml +
     `<table><thead><tr><th>Stress Scenario</th><th>Actual PnL</th><th>PnL %</th><th>Taylor Residual</th></tr></thead><tbody>${stressRows}</tbody></table>` +

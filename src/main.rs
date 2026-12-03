@@ -1,11 +1,13 @@
 use clap::{Parser, Subcommand};
 use serde::Deserialize;
 use std::fs;
+use std::io::{self, BufReader};
 use std::path::PathBuf;
 use std::process;
 
 use yubi_bond_engine::batch::{execute_job, price_batch_parallel, BatchPricingJob};
 use yubi_bond_engine::evaluate::{default_evaluation_input, run_end_to_end_evaluation};
+use yubi_bond_engine::ingest::{price_csv_stream, price_ndjson_stream};
 use yubi_bond_engine::market::YieldCurve;
 use yubi_bond_engine::server::run_http_server;
 
@@ -46,6 +48,18 @@ enum Commands {
     },
     /// Price a JSON batch of BatchPricingJob items using parallel execution.
     Batch {
+        #[arg(long)]
+        input: PathBuf,
+    },
+    /// Stream-price an out-of-sample CSV portfolio file and output CSV analytics.
+    Csv {
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// Stream-price an NDJSON (JSONL) portfolio file.
+    Ndjson {
         #[arg(long)]
         input: PathBuf,
     },
@@ -207,12 +221,16 @@ fn main() {
                 println!("--- Throughput & Latency Benchmarks ({} Bonds) ---", report.benchmark.num_bonds);
                 let b = &report.benchmark;
                 println!(
+                    "  Naive Heap Baseline      : {:>8.2} ms",
+                    b.naive_baseline_ms
+                );
+                println!(
                     "  Sequential Full Pipeline : {:>8.2} ms ({:>10.0} bonds/sec)",
                     b.sequential_ms, b.sequential_throughput_per_sec
                 );
                 println!(
-                    "  Parallel Rayon Pipeline  : {:>8.2} ms ({:>10.0} bonds/sec | {:.2}x speedup)",
-                    b.parallel_ms, b.parallel_throughput_per_sec, b.speedup_factor
+                    "  Parallel Rayon Pipeline  : {:>8.2} ms ({:>10.0} bonds/sec | {:.2}x vs seq, {:.2}x vs naive)",
+                    b.parallel_ms, b.parallel_throughput_per_sec, b.speedup_factor, b.speedup_vs_naive_baseline
                 );
                 println!(
                     "  CachedBook Live Tick     : {:>10.0} bonds/sec",
@@ -321,6 +339,45 @@ fn main() {
                 }
                 Err(e) => {
                     eprintln!("JSON parse error: {e}");
+                    1
+                }
+            },
+            Err(e) => {
+                eprintln!("IO error: {e}");
+                1
+            }
+        },
+        Commands::Csv { input, output } => match fs::File::open(&input) {
+            Ok(f) => {
+                let reader = BufReader::new(f);
+                let res = match output {
+                    Some(out_p) => match fs::File::create(&out_p) {
+                        Ok(out_f) => price_csv_stream(reader, out_f, None),
+                        Err(e) => {
+                            eprintln!("Failed creating output CSV {out_p:?}: {e}");
+                            process::exit(1);
+                        }
+                    },
+                    None => price_csv_stream(reader, io::stdout(), None),
+                };
+                match res {
+                    Ok(_) => 0,
+                    Err(e) => {
+                        eprintln!("CSV pricing error: {e}");
+                        1
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("IO error: {e}");
+                1
+            }
+        },
+        Commands::Ndjson { input } => match fs::File::open(&input) {
+            Ok(f) => match price_ndjson_stream(BufReader::new(f), io::stdout(), None) {
+                Ok(_) => 0,
+                Err(e) => {
+                    eprintln!("NDJSON pricing error: {e}");
                     1
                 }
             },

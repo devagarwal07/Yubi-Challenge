@@ -15,6 +15,7 @@ use crate::portfolio::{
     standard_stress_scenarios, FactorVarConfig, PortfolioPosition,
 };
 use crate::pricing::Compounding;
+use crate::schedule::generate_schedule;
 use crate::ui::WORKBENCH_HTML;
 
 #[derive(Debug, Deserialize)]
@@ -71,6 +72,14 @@ struct CreditApiRequest {
     spread_knots_bps: Vec<(f64, f64)>,
     #[serde(default = "default_recovery")]
     recovery_rate: f64,
+}
+
+#[derive(Debug, Deserialize)]
+struct ScheduleApiRequest {
+    bond: BondSpec,
+    settlement_date: NaiveDate,
+    #[serde(default)]
+    forward_curve: Option<YieldCurve>,
 }
 
 fn default_recovery() -> f64 {
@@ -259,6 +268,26 @@ pub fn route_http_request(method: &str, url: &str, body: &str) -> (u16, &'static
                     )
                 }) {
                     Ok(out) => (200, "application/json", serde_json::to_string(&out).unwrap()),
+                    Err(e) => (
+                        422,
+                        "application/json",
+                        serde_json::to_string(&ErrorResponse { error: e.to_string() }).unwrap(),
+                    ),
+                }
+            }
+            Err(e) => (
+                400,
+                "application/json",
+                serde_json::to_string(&ErrorResponse { error: e.to_string() }).unwrap(),
+            ),
+        },
+        ("POST", "/v1/schedule") => match serde_json::from_str::<ScheduleApiRequest>(body) {
+            Ok(mut req) => {
+                if let Some(ref mut c) = req.forward_curve {
+                    c.recompute_slopes();
+                }
+                match generate_schedule(&req.bond, req.settlement_date, req.forward_curve.as_ref()) {
+                    Ok(sched) => (200, "application/json", serde_json::to_string(&sched).unwrap()),
                     Err(e) => (
                         422,
                         "application/json",

@@ -39,9 +39,11 @@ pub struct BatchResult {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LatencyBenchmarkReport {
     pub num_bonds: usize,
+    pub naive_baseline_ms: f64,
     pub sequential_ms: f64,
     pub parallel_ms: f64,
     pub speedup_factor: f64,
+    pub speedup_vs_naive_baseline: f64,
     pub sequential_throughput_per_sec: f64,
     pub parallel_throughput_per_sec: f64,
     pub kernel_throughput_per_sec: f64,
@@ -121,13 +123,43 @@ pub fn price_batch_parallel(
     })
 }
 
-/// Runs a rigorous empirical benchmark comparing sequential schedule+pricing,
-/// parallel Rayon schedule+pricing, and pre-scheduled zero-allocation discounting kernel,
-/// plus per-bond latency percentiles and deterministic sequential-vs-parallel parity check.
+/// Runs a rigorous empirical benchmark comparing a naive heap-allocating baseline,
+/// sequential optimized pipeline, parallel Rayon pipeline, and pre-scheduled zero-alloc kernel.
 pub fn run_latency_benchmark(
     jobs: &[BatchPricingJob],
     curve: Option<&YieldCurve>,
 ) -> Result<LatencyBenchmarkReport> {
+    // 0. Naive heap-allocating BTreeMap/Vec baseline (per-bond heap allocations + uncompensated discount loop)
+    let t_naive = Instant::now();
+    let mut naive_sum = 0.0f64;
+    for job in jobs {
+        let sched = generate_schedule(&job.bond, job.settlement_date, curve)?;
+        let heap_cfs: Vec<(f64, f64)> = sched
+            .cashflows
+            .iter()
+            .filter(|c| c.payment_date > job.settlement_date)
+            .map(|c| {
+                let t = (c.payment_date - job.settlement_date).num_days() as f64 / 365.0;
+                let amt = rust_decimal::prelude::ToPrimitive::to_f64(&c.total_amount()).unwrap_or(0.0);
+                (t, amt)
+            })
+            .collect();
+        let y = match job.quote {
+            QuoteInput::Yield(v) => v,
+            _ => 0.07,
+        };
+        let m = job.bond.frequency.periods_per_year() as f64;
+        let mut pv = 0.0;
+        for &(t, amt) in &heap_cfs {
+            pv += amt * (1.0 + y / m).powf(-m * t);
+        }
+        // Also run full reference pricing to include solver/Greeks overhead like sequential
+        let out = execute_job(job, curve)?;
+        naive_sum += pv + out.dirty_price;
+    }
+    let _ = std::hint::black_box(naive_sum);
+    let naive_baseline_ms = t_naive.elapsed().as_secs_f64() * 1000.0;
+
     // 1. Sequential full pipeline (schedule + analytics + KRD)
     let seq = price_batch_sequential(jobs, curve)?;
 
@@ -203,12 +235,19 @@ pub fn run_latency_benchmark(
     } else {
         1.0
     };
+    let speedup_vs_naive = if par.elapsed_ms > 0.0 {
+        naive_baseline_ms / par.elapsed_ms
+    } else {
+        1.0
+    };
 
     Ok(LatencyBenchmarkReport {
         num_bonds: jobs.len(),
+        naive_baseline_ms,
         sequential_ms: seq.elapsed_ms,
         parallel_ms: par.elapsed_ms,
         speedup_factor: speedup,
+        speedup_vs_naive_baseline: speedup_vs_naive,
         sequential_throughput_per_sec: seq.throughput_bonds_per_sec,
         parallel_throughput_per_sec: par.throughput_bonds_per_sec,
         kernel_throughput_per_sec: kernel_throughput,

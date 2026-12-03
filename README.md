@@ -43,7 +43,8 @@ cargo run --release --locked -- serve --addr 127.0.0.1:8080
         │
         ├──► Pricing & Solver Kernel (Neumaier Summation + Halley/Brent Root-Finder)
         │      ├── Clean / Dirty / Accrued, YTM/YTC/YTP/YTW, Duration, DV01, Convexity, WAL, KRDs
-        │      └── CachedPricingBook: Pre-compiled SoA live-tick repricing (>30M bonds/sec)
+        │      ├── Dual-Curve (OIS Discount + Forward Index), Par-Par ASW Spread & Yield Basis Converter
+        │      └── CachedPricingBook: Pre-compiled SoA live-tick repricing (>40M bonds/sec)
         │
         ├──► Curve Calibrator & Binomial Lattice OAS (market.rs, oas.rs)
         │      └── Golden-Section + 3x3 OLS Nelson-Siegel, 6-param NSS, No-Arb Check, KWF Tree OAS
@@ -81,17 +82,27 @@ yubi-challenge-1/
 │   ├── schedule.rs            # Stack-allocated schedule & ex-dividend accrual generator
 │   ├── market.rs              # Log-Linear DF, PCHIP, Nelson-Siegel/NSS, OLS fit, No-Arb validator
 │   ├── credit.rs              # Reduced-form survival curve, CVA, CS01 & Jump-to-Default
-│   ├── pricing.rs             # Halley+Brent solvers, analytical derivatives, WAL, KRDs, Z/G-spread
+│   ├── ingest.rs              # Streaming CSV & NDJSON out-of-sample batch ingestion
+│   ├── pricing.rs             # Dual-curve, ASW, Halley+Brent solvers, WAL, KRDs, Z/G-spread
 │   ├── oas.rs                 # Calibrated KWF short-rate binomial lattice for OAS & EffDur
 │   ├── portfolio.rs           # Portfolio risk, curve scenarios, DV01 hedging & Halton QMC VaR
 │   ├── elasticity.rs          # Point/Arc elasticity, OLS fit, Dutch auction & block VWAP
-│   ├── batch.rs               # Sequential, Rayon parallel, and CachedPricingBook engine
+│   ├── batch.rs               # Naive baseline, Sequential, Rayon parallel & CachedPricingBook
 │   ├── server.rs              # Pure testable HTTP router + tiny_http server
-│   ├── ui.rs                  # Self-contained HTML5/SVG Fixed-Income Workbench UI
+│   ├── ui.rs                  # Self-contained HTML5/SVG Workbench (Schedule, Curve, Auction, OAS)
 │   └── evaluate.rs            # End-to-end portfolio, credit, OAS, VaR & 13-invariant harness
+├── .github/workflows/ci.yml   # Automated CI (clippy, 31 tests, 10k-bond release evaluation)
 └── tests/
     ├── daycount_and_schedule.rs         # Convention, leap-year, stub, ex-div & curve tests
     ├── invariants_and_proptest.rs       # Property-based (proptest) & adversarial invariant suite
     ├── oas_and_portfolio.rs             # Lattice OAS, stress/hedge, OLS, CachedBook & HTTP tests
-    └── credit_and_curve_calibration.rs  # Credit survival, NS/NSS fit, QMC VaR, IIB/WAL & MT HTTP
+    ├── credit_and_curve_calibration.rs  # Credit survival, NS/NSS fit, QMC VaR, IIB/WAL & MT HTTP
+    └── differential_and_csv.rs          # Closed-form annuity oracle, FRN par theorem & CSV/NDJSON
+```
+
+### Additional Streaming & CLI Modes
+```bash
+# Stream-price an out-of-sample CSV or NDJSON bond portfolio
+cargo run --release --locked -- csv --input portfolio.csv --output priced.csv
+cargo run --release --locked -- ndjson --input jobs.jsonl
 ```

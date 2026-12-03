@@ -5,6 +5,7 @@ pub mod daycount;
 pub mod elasticity;
 pub mod error;
 pub mod evaluate;
+pub mod ingest;
 pub mod instrument;
 pub mod market;
 pub mod oas;
